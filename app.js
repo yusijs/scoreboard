@@ -170,6 +170,7 @@ let state = {
   timerInterval: null,
   detailKey: null,      // match currently shown in the detail modal
   historyQuery: '',     // current search term in the history tab
+  historyView: 'active', // 'active', or an archived season's year
   editingPlanId: null,  // plan being edited, null when planning a new match
   importCandidates: [], // parsed calendar entries awaiting confirmation
 };
@@ -304,20 +305,163 @@ function filterHistory(history, query) {
   });
 }
 
+// ===== Seasons & Archive =====
+//
+// A season is the calendar year a match ended in — Norwegian youth football
+// runs vår and høst within one year. Archiving stamps archivedSeason on each
+// match rather than moving it to separate storage, so detail, share, delete
+// and search keep working on archived matches without special cases.
+
+const ACTIVE_VIEW = 'active';
+
+function seasonOf(m) {
+  const year = new Date(m.endedAt).getFullYear();
+  return Number.isFinite(year) ? year : null;
+}
+
+function isArchived(m) {
+  return m.archivedSeason != null;
+}
+
+// [{ year, count }], newest season first.
+function seasonCounts(matches, yearOf) {
+  const counts = new Map();
+  for (const m of matches) {
+    const year = yearOf(m);
+    if (year == null) continue;
+    counts.set(year, (counts.get(year) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[0] - a[0])
+    .map(([year, count]) => ({ year, count }));
+}
+
+function activeSeasons() {
+  return seasonCounts(state.history.filter((m) => !isArchived(m)), seasonOf);
+}
+
+function archivedSeasons() {
+  return seasonCounts(state.history.filter(isArchived), (m) => m.archivedSeason);
+}
+
+function matchesInView(history, view) {
+  if (view === ACTIVE_VIEW) return history.filter((m) => !isArchived(m));
+  return history.filter((m) => isArchived(m) && String(m.archivedSeason) === String(view));
+}
+
+function countLabel(n) {
+  return n === 1 ? '1 kamp' : `${n} kamper`;
+}
+
+function archiveSeason(year) {
+  let count = 0;
+  for (const m of state.history) {
+    if (!isArchived(m) && seasonOf(m) === year) {
+      m.archivedSeason = year;
+      count += 1;
+    }
+  }
+  if (count === 0) return 0;
+
+  saveHistory(state.history);
+  renderHistory();
+  showToast(`Sesong ${year} arkivert (${countLabel(count)})`);
+  return count;
+}
+
+function restoreSeason(year) {
+  let count = 0;
+  for (const m of state.history) {
+    if (isArchived(m) && String(m.archivedSeason) === String(year)) {
+      delete m.archivedSeason;
+      count += 1;
+    }
+  }
+  if (count === 0) return 0;
+
+  state.historyView = ACTIVE_VIEW;
+  saveHistory(state.history);
+  renderHistory();
+  showToast(`Sesong ${year} gjenopprettet (${countLabel(count)})`);
+  return count;
+}
+
+// The season picker only appears once something has been archived.
+function renderHistoryViewSelector() {
+  const wrap = document.getElementById('history-view-wrap');
+  const select = document.getElementById('history-view');
+  const restoreBtn = document.getElementById('restore-season-btn');
+  const archived = archivedSeasons();
+
+  // The archive being viewed may have just been emptied or restored.
+  if (state.historyView !== ACTIVE_VIEW
+      && !archived.some((s) => String(s.year) === String(state.historyView))) {
+    state.historyView = ACTIVE_VIEW;
+  }
+
+  if (archived.length === 0) {
+    wrap.classList.add('hidden');
+    restoreBtn.classList.add('hidden');
+    return;
+  }
+
+  const activeCount = matchesInView(state.history, ACTIVE_VIEW).length;
+  select.innerHTML = [
+    `<option value="${ACTIVE_VIEW}">Gjeldende kamper (${activeCount})</option>`,
+    ...archived.map((s) => `<option value="${s.year}">Arkiv ${s.year} (${s.count})</option>`),
+  ].join('');
+  select.value = String(state.historyView);
+
+  wrap.classList.remove('hidden');
+  restoreBtn.classList.toggle('hidden', state.historyView === ACTIVE_VIEW);
+  if (state.historyView !== ACTIVE_VIEW) {
+    restoreBtn.textContent = `Gjenopprett ${state.historyView}`;
+  }
+}
+
+function renderArchiveModal() {
+  const list = document.getElementById('archive-season-list');
+  const seasons = activeSeasons();
+
+  if (seasons.length === 0) {
+    list.innerHTML = '<li class="archive-season-empty">Ingen kamper å arkivere.</li>';
+    return;
+  }
+
+  list.innerHTML = seasons.map((s) => `<li class="archive-season-item">
+      <span class="archive-season-year">${s.year}</span>
+      <span class="archive-season-count">${countLabel(s.count)}</span>
+      <button type="button" class="btn btn-sm btn-primary" data-archive-year="${s.year}">Arkiver</button>
+    </li>`).join('');
+}
+
 function renderHistory() {
   const listEl = document.getElementById('history-list');
   const emptyEl = document.getElementById('history-empty');
+  const emptyText = document.getElementById('history-empty-text');
   const noResultsEl = document.getElementById('history-no-results');
   const searchWrap = document.getElementById('history-search-wrap');
   const countEl = document.getElementById('history-count');
-  const history = state.history;
+  const archiveBtn = document.getElementById('archive-season-btn');
 
-  // With nothing recorded there is nothing to search, so hide the field too.
+  renderHistoryViewSelector();
+
+  const history = matchesInView(state.history, state.historyView);
+  const viewingActive = state.historyView === ACTIVE_VIEW;
+
+  // Archiving only makes sense from the live list, and only with something in it.
+  archiveBtn.classList.toggle('hidden', !viewingActive || history.length === 0);
+
+  // With nothing in this view there is nothing to search, so hide the field too.
   if (history.length === 0) {
     listEl.classList.add('hidden');
     noResultsEl.classList.add('hidden');
     countEl.classList.add('hidden');
     searchWrap.classList.add('hidden');
+    // Don't claim nothing was ever recorded when it's all in the archive.
+    emptyText.textContent = state.history.length === 0
+      ? 'Ingen kamper registrert ennå'
+      : 'Ingen kamper i gjeldende liste. Arkiverte sesonger finner du i menyen over.';
     emptyEl.classList.remove('hidden');
     return;
   }
@@ -1106,8 +1250,12 @@ function resetScore() {
   showToast('Poengstilling nullstilt');
 }
 
+// Clears only what is currently on screen. Without this, clearing this
+// season's list would also wipe every archived season — the opposite of
+// what archiving is for.
 function clearHistory() {
-  state.history = [];
+  const inView = new Set(matchesInView(state.history, state.historyView).map(matchKey));
+  state.history = state.history.filter((m) => !inView.has(matchKey(m)));
   saveHistory(state.history);
   renderHistory();
   showToast('Historikk slettet');
@@ -1452,8 +1600,49 @@ function bindEvents() {
 
   // Clear history
   document.getElementById('clear-history-btn').addEventListener('click', () => {
-    if (state.history.length === 0) return;
-    if (confirm('Slette all kamphistorikk?')) clearHistory();
+    const inView = matchesInView(state.history, state.historyView);
+    if (inView.length === 0) return;
+
+    const viewingActive = state.historyView === ACTIVE_VIEW;
+    const hasArchives = archivedSeasons().length > 0;
+    const message = viewingActive
+      ? (hasArchives
+        ? `Slette ${countLabel(inView.length)} i gjeldende liste? Arkiverte sesonger beholdes.`
+        : 'Slette all kamphistorikk?')
+      : `Slette hele arkivet for ${state.historyView} (${countLabel(inView.length)})? Dette kan ikke angres.`;
+
+    if (confirm(message)) clearHistory();
+  });
+
+  // Season picker
+  document.getElementById('history-view').addEventListener('change', (e) => {
+    state.historyView = e.target.value;
+    renderHistory();
+  });
+
+  document.getElementById('restore-season-btn').addEventListener('click', () => {
+    restoreSeason(state.historyView);
+  });
+
+  // Archive a season
+  document.getElementById('archive-season-btn').addEventListener('click', () => {
+    renderArchiveModal();
+    openModal('archive-modal');
+  });
+
+  document.getElementById('archive-cancel-btn').addEventListener('click', () => closeModal('archive-modal'));
+  document.getElementById('archive-modal').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) closeModal('archive-modal');
+  });
+
+  // Archiving is reversible, so no confirm. The modal stays open so several
+  // past seasons can be archived in one go, and closes once nothing is left.
+  document.getElementById('archive-season-list').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-archive-year]');
+    if (!btn) return;
+    archiveSeason(Number(btn.dataset.archiveYear));
+    if (activeSeasons().length === 0) closeModal('archive-modal');
+    else renderArchiveModal();
   });
 
   // Install button

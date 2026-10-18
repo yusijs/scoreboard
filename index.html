@@ -128,7 +128,14 @@
     <main id="tab-history" class="tab-content">
       <div class="history-header">
         <h2 class="section-title">Kamphistorikk</h2>
-        <button id="clear-history-btn" class="btn btn-sm btn-danger-outline">Slett alt</button>
+        <span class="header-actions">
+          <button id="archive-season-btn" class="btn btn-sm btn-outline hidden">Arkiver</button>
+          <button id="clear-history-btn" class="btn btn-sm btn-danger-outline">Slett alt</button>
+        </span>
+      </div>
+      <div id="history-view-wrap" class="history-view-wrap hidden">
+        <select id="history-view" class="form-input history-view-select" aria-label="Velg sesong"></select>
+        <button type="button" id="restore-season-btn" class="btn btn-sm btn-outline hidden">Gjenopprett</button>
       </div>
       <div id="history-search-wrap" class="search-wrap hidden">
         <input
@@ -143,7 +150,7 @@
       <div id="history-count" class="history-count hidden" role="status" aria-live="polite"></div>
       <div id="history-empty" class="empty-state">
         <div class="empty-icon">📋</div>
-        <p class="empty-text">Ingen kamper registrert ennå</p>
+        <p id="history-empty-text" class="empty-text">Ingen kamper registrert ennå</p>
       </div>
       <div id="history-no-results" class="empty-state hidden">
         <div class="empty-icon">🔍</div>
@@ -232,6 +239,20 @@
       <div class="form-actions">
         <button type="button" id="import-cancel-btn" class="btn btn-outline">Lukk</button>
         <button type="button" id="import-confirm-btn" class="btn btn-primary hidden">Importer</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Archive Season Modal -->
+  <div id="archive-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="archive-modal-title">
+    <div class="modal">
+      <h2 id="archive-modal-title" class="modal-title">Arkiver sesong</h2>
+      <p class="form-hint archive-hint">
+        Arkiverte kamper skjules fra listen, men slettes ikke. Du finner dem igjen i sesongmenyen og kan gjenopprette dem når som helst.
+      </p>
+      <ul id="archive-season-list" class="archive-season-list"></ul>
+      <div class="form-actions">
+        <button type="button" id="archive-cancel-btn" class="btn btn-outline">Lukk</button>
       </div>
     </div>
   </div>

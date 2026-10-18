@@ -457,6 +457,66 @@ body {
   color: var(--gray-800);
 }
 
+/* ===== Seasons & Archive ===== */
+.history-view-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.history-view-select {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.88rem;
+  padding: 9px 10px;
+}
+
+.history-view-wrap .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.archive-hint {
+  margin: -8px 0 14px;
+}
+
+.archive-season-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.archive-season-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--gray-50);
+}
+
+.archive-season-year {
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--green-dark);
+  font-variant-numeric: tabular-nums;
+}
+
+.archive-season-count {
+  flex: 1;
+  font-size: 0.82rem;
+  color: var(--gray-600);
+}
+
+.archive-season-empty {
+  color: var(--gray-400);
+  font-size: 0.9rem;
+  text-align: center;
+  padding: 10px 0;
+}
+
 .search-wrap {
   margin-bottom: 12px;
 }
