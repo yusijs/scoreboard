@@ -164,6 +164,20 @@
           Beskytt lagring
         </button>
       </div>
+
+      <section class="backup-section" aria-labelledby="backup-title">
+        <h3 id="backup-title" class="backup-title">Sikkerhetskopi</h3>
+        <p class="form-hint backup-hint">
+          Lagre alle kamper i en fil du kan ta vare på, for eksempel i iCloud eller Google Drive.
+          Gjenoppretting legger til det som mangler og overskriver ingenting.
+        </p>
+        <p id="backup-last" class="backup-last"></p>
+        <div class="backup-actions">
+          <button type="button" id="backup-export-btn" class="btn btn-sm btn-primary">Last ned sikkerhetskopi</button>
+          <button type="button" id="backup-import-btn" class="btn btn-sm btn-outline">Gjenopprett</button>
+        </div>
+        <input type="file" id="backup-file-input" class="hidden" accept=".json,application/json" />
+      </section>
     </main>
   </div>
 

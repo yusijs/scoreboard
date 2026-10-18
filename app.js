@@ -6,6 +6,7 @@ const STORAGE_KEYS = {
   history: 'soccer_match_history',
   planned: 'soccer_planned_matches',
   importUrl: 'soccer_import_url',
+  lastBackup: 'soccer_last_backup',
 };
 
 function loadActiveMatch() {
@@ -1134,6 +1135,332 @@ function openImportModal() {
   openModal('import-modal');
 }
 
+// ===== Backup (JSON export / import) =====
+//
+// persist() only stops the browser evicting data; it does nothing if the
+// phone is lost or site data is cleared. A file the user keeps elsewhere
+// covers that. Restoring merges rather than replaces, so loading an old
+// backup on a phone with newer matches keeps both.
+
+const BACKUP_APP_ID = 'resultattavle';
+const BACKUP_VERSION = 1;
+const BACKUP_MAX_BYTES = 5 * 1024 * 1024;
+
+function backupFilename(now = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `resultattavle-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}.json`;
+}
+
+function buildBackup() {
+  // Freeze a running clock into the snapshot; a restored match comes back paused.
+  const active = state.activeMatch
+    ? { ...state.activeMatch, elapsed: getElapsedSeconds(), timerRunning: false, timerStartedAt: null }
+    : null;
+
+  return {
+    app: BACKUP_APP_ID,
+    version: BACKUP_VERSION,
+    exportedAt: Date.now(),
+    history: state.history,
+    planned: state.planned,
+    activeMatch: active,
+  };
+}
+
+// --- Validation. A backup file is untrusted input: anything malformed is
+// dropped per record rather than failing the whole restore, and only known
+// fields with the right types are kept.
+
+function cleanText(v) {
+  return typeof v === 'string' ? v.trim().slice(0, 100) : '';
+}
+
+function cleanCount(v) {
+  return Number.isInteger(v) && v >= 0 ? v : null;
+}
+
+function cleanGoals(goals) {
+  if (!Array.isArray(goals)) return [];
+  return goals
+    .filter((g) => g && (g.team === 'home' || g.team === 'away')
+      && Number.isFinite(g.elapsed) && g.elapsed >= 0)
+    .map((g) => ({ team: g.team, elapsed: g.elapsed }));
+}
+
+function normalizeMatch(m) {
+  if (!m || typeof m !== 'object') return null;
+  const homeTeam = cleanText(m.homeTeam);
+  const awayTeam = cleanText(m.awayTeam);
+  const homeScore = cleanCount(m.homeScore);
+  const awayScore = cleanCount(m.awayScore);
+  if (!homeTeam || !awayTeam || homeScore === null || awayScore === null) return null;
+  if (!Number.isFinite(m.endedAt)) return null;
+
+  const match = {
+    id: m.id != null && String(m.id) ? String(m.id) : String(m.endedAt),
+    homeTeam,
+    awayTeam,
+    competition: cleanText(m.competition),
+    homeScore,
+    awayScore,
+    goals: cleanGoals(m.goals),
+    startedAt: Number.isFinite(m.startedAt) ? m.startedAt : m.endedAt,
+    elapsed: Number.isFinite(m.elapsed) && m.elapsed >= 0 ? m.elapsed : 0,
+    endedAt: m.endedAt,
+  };
+  if (Number.isInteger(m.archivedSeason)) match.archivedSeason = m.archivedSeason;
+  return match;
+}
+
+function normalizePlanned(p) {
+  if (!p || typeof p !== 'object') return null;
+  const homeTeam = cleanText(p.homeTeam);
+  const awayTeam = cleanText(p.awayTeam);
+  if (!homeTeam || !awayTeam || !Number.isFinite(p.kickoffAt)) return null;
+
+  const plan = {
+    id: p.id != null && String(p.id) ? String(p.id) : `${p.kickoffAt}-${homeTeam}`,
+    homeTeam,
+    awayTeam,
+    competition: cleanText(p.competition),
+    kickoffAt: p.kickoffAt,
+  };
+  if (typeof p.sourceUid === 'string' && p.sourceUid) plan.sourceUid = p.sourceUid;
+  return plan;
+}
+
+function normalizeActive(a) {
+  if (!a || typeof a !== 'object') return null;
+  const homeTeam = cleanText(a.homeTeam);
+  const awayTeam = cleanText(a.awayTeam);
+  const homeScore = cleanCount(a.homeScore);
+  const awayScore = cleanCount(a.awayScore);
+  if (!homeTeam || !awayTeam || homeScore === null || awayScore === null) return null;
+
+  return {
+    id: a.id != null && String(a.id) ? String(a.id) : Date.now().toString(),
+    homeTeam,
+    awayTeam,
+    competition: cleanText(a.competition),
+    homeScore,
+    awayScore,
+    goals: cleanGoals(a.goals),
+    startedAt: Number.isFinite(a.startedAt) ? a.startedAt : Date.now(),
+    elapsed: Number.isFinite(a.elapsed) && a.elapsed >= 0 ? a.elapsed : 0,
+    timerStartedAt: null,
+    timerRunning: false,
+    halfTime: a.halfTime === true,
+  };
+}
+
+function normalizeAll(list, normalize) {
+  if (!Array.isArray(list)) return { items: [], skipped: 0 };
+  const items = list.map(normalize);
+  return { items: items.filter(Boolean), skipped: items.filter((x) => !x).length };
+}
+
+function parseBackup(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error('NOT_BACKUP');
+  }
+  if (!data || typeof data !== 'object' || data.app !== BACKUP_APP_ID) throw new Error('NOT_BACKUP');
+  if (!Number.isInteger(data.version) || data.version < 1) throw new Error('NOT_BACKUP');
+  if (data.version > BACKUP_VERSION) throw new Error('NEWER_VERSION');
+
+  const history = normalizeAll(data.history, normalizeMatch);
+  const planned = normalizeAll(data.planned, normalizePlanned);
+  const activeMatch = data.activeMatch ? normalizeActive(data.activeMatch) : null;
+
+  return {
+    exportedAt: Number.isFinite(data.exportedAt) ? data.exportedAt : null,
+    history: history.items,
+    planned: planned.items,
+    activeMatch,
+    skipped: history.skipped + planned.skipped + (data.activeMatch && !activeMatch ? 1 : 0),
+  };
+}
+
+// Works out what a restore would change without changing anything, so the
+// user can see it first. What is already on the device always wins.
+function planRestore(backup) {
+  const historyKeys = new Set(state.history.map(matchKey));
+  const newHistory = [];
+  for (const m of backup.history) {
+    const key = matchKey(m);
+    if (historyKeys.has(key)) continue;
+    historyKeys.add(key); // also dedupes within the file
+    newHistory.push(m);
+  }
+
+  const planIds = new Set(state.planned.map((p) => String(p.id)));
+  const planUids = new Set(state.planned.map((p) => p.sourceUid).filter(Boolean));
+  const newPlanned = [];
+  for (const p of backup.planned) {
+    if (planIds.has(String(p.id)) || (p.sourceUid && planUids.has(p.sourceUid))) continue;
+    planIds.add(String(p.id));
+    if (p.sourceUid) planUids.add(p.sourceUid);
+    newPlanned.push(p);
+  }
+
+  return {
+    newHistory,
+    newPlanned,
+    // Never replace a match being tracked right now.
+    activeToRestore: !state.activeMatch && backup.activeMatch ? backup.activeMatch : null,
+    activeConflict: !!(state.activeMatch && backup.activeMatch),
+    duplicates: (backup.history.length - newHistory.length) + (backup.planned.length - newPlanned.length),
+  };
+}
+
+function restoreIsEmpty(plan) {
+  return plan.newHistory.length === 0 && plan.newPlanned.length === 0 && !plan.activeToRestore;
+}
+
+function plannedLabel(n) {
+  return n === 1 ? '1 planlagt kamp' : `${n} planlagte kamper`;
+}
+
+function describeRestore(plan, backup) {
+  const lines = [];
+  lines.push(backup.exportedAt
+    ? `Sikkerhetskopi fra ${new Date(backup.exportedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}:`
+    : 'Sikkerhetskopi:');
+  if (plan.newHistory.length) lines.push(`• ${countLabel(plan.newHistory.length)} legges til i historikken`);
+  if (plan.newPlanned.length) lines.push(`• ${plannedLabel(plan.newPlanned.length)}`);
+  if (plan.activeToRestore) {
+    lines.push(`• Pågående kamp: ${plan.activeToRestore.homeTeam} – ${plan.activeToRestore.awayTeam} (settes på pause)`);
+  }
+
+  const notes = [];
+  if (plan.duplicates) notes.push(`${countLabel(plan.duplicates)} finnes allerede og hoppes over.`);
+  if (plan.activeConflict) notes.push('Du har en pågående kamp, så den i sikkerhetskopien hoppes over.');
+  if (backup.skipped) notes.push(`${backup.skipped} ugyldige oppføringer ble ignorert.`);
+
+  return [...lines, ...(notes.length ? ['', ...notes] : []), '', 'Gjenopprette?'].join('\n');
+}
+
+function applyRestore(plan) {
+  if (plan.newHistory.length) {
+    // Rendering assumes chronological order, and restored matches may be older.
+    state.history = [...state.history, ...plan.newHistory].sort((a, b) => a.endedAt - b.endedAt);
+    saveHistory(state.history);
+  }
+  if (plan.newPlanned.length) {
+    state.planned = [...state.planned, ...plan.newPlanned];
+    savePlanned(state.planned);
+  }
+  if (plan.activeToRestore) {
+    state.activeMatch = plan.activeToRestore;
+    saveActiveMatch(state.activeMatch);
+  }
+
+  renderActiveMatch();
+  renderPlanned();
+  renderHistory();
+
+  const parts = [];
+  if (plan.newHistory.length) parts.push(countLabel(plan.newHistory.length));
+  if (plan.newPlanned.length) parts.push(plannedLabel(plan.newPlanned.length));
+  if (plan.activeToRestore) parts.push('pågående kamp');
+  showToast(`Gjenopprettet: ${parts.join(', ')}`);
+}
+
+function renderBackupStatus() {
+  const el = document.getElementById('backup-last');
+  if (!el) return;
+  const last = Number(localStorage.getItem(STORAGE_KEYS.lastBackup));
+  el.textContent = last
+    ? `Sist lastet ned ${new Date(last).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}`
+    : 'Ingen sikkerhetskopi lastet ned fra denne enheten ennå.';
+}
+
+function markBackedUp() {
+  localStorage.setItem(STORAGE_KEYS.lastBackup, String(Date.now()));
+  renderBackupStatus();
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function exportBackup() {
+  if (!state.history.length && !state.planned.length && !state.activeMatch) {
+    showToast('Ingenting å sikkerhetskopiere ennå');
+    return;
+  }
+
+  const filename = backupFilename();
+  const blob = new Blob([JSON.stringify(buildBackup(), null, 2)], { type: 'application/json' });
+
+  // On phones the share sheet is the natural route to iCloud Drive, Google
+  // Drive or a message; fall back to a plain download everywhere else.
+  let file = null;
+  try {
+    file = new File([blob], filename, { type: 'application/json' });
+  } catch {
+    // Very old browsers lack the File constructor.
+  }
+
+  if (file && navigator.share && navigator.canShare) {
+    let shareable = false;
+    try {
+      shareable = navigator.canShare({ files: [file] });
+    } catch {
+      shareable = false;
+    }
+    if (shareable) {
+      try {
+        await navigator.share({ files: [file], title: 'Resultattavle – sikkerhetskopi' });
+        markBackedUp();
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        // Any other share failure falls through to a download.
+      }
+    }
+  }
+
+  downloadBlob(blob, filename);
+  markBackedUp();
+  showToast('Sikkerhetskopi lastet ned');
+}
+
+async function importBackupFile(file) {
+  if (!file) return;
+  if (file.size > BACKUP_MAX_BYTES) {
+    showToast('Filen er for stor til å være en sikkerhetskopi');
+    return;
+  }
+
+  let backup;
+  try {
+    backup = parseBackup(await file.text());
+  } catch (err) {
+    showToast(err && err.message === 'NEWER_VERSION'
+      ? 'Sikkerhetskopien er fra en nyere versjon av appen'
+      : 'Filen er ikke en sikkerhetskopi fra Resultattavle');
+    return;
+  }
+
+  const plan = planRestore(backup);
+  if (restoreIsEmpty(plan)) {
+    showToast('Ingenting nytt i sikkerhetskopien');
+    return;
+  }
+
+  if (confirm(describeRestore(plan, backup))) applyRestore(plan);
+}
+
 // ===== Actions =====
 function createMatch(homeTeam, awayTeam, competition) {
   state.activeMatch = {
@@ -1592,6 +1919,22 @@ function bindEvents() {
       : 'Nettleseren ga ikke varig lagring');
   });
 
+  // Backup: export and restore
+  document.getElementById('backup-export-btn').addEventListener('click', exportBackup);
+  document.getElementById('backup-import-btn').addEventListener('click', () => {
+    document.getElementById('backup-file-input').click();
+  });
+  document.getElementById('backup-file-input').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    // Reset so choosing the same file again still fires change.
+    e.target.value = '';
+    try {
+      await importBackupFile(file);
+    } catch {
+      showToast('Kunne ikke lese filen');
+    }
+  });
+
   // Search history
   document.getElementById('history-search').addEventListener('input', (e) => {
     state.historyQuery = e.target.value;
@@ -1713,6 +2056,7 @@ function init() {
   renderHistory();
   registerServiceWorker();
   ensurePersistentStorage();
+  renderBackupStatus();
 
   // Resume timer if match was running when page closed.
   // If timerStartedAt is missing (old saved match), anchor it to now so
