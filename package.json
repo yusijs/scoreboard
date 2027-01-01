@@ -3,10 +3,14 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "build": "node build.js",
-    "deploy": "node build.js && gh-pages -d dist --dotfiles"
+    "build": "bun build.ts",
+    "dev": "bun build.ts --watch",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.build.json",
+    "deploy": "bun build.ts && gh-pages -d dist --dotfiles"
   },
   "devDependencies": {
-    "gh-pages": "^6.2.0"
+    "@types/bun": "^1.5.0",
+    "gh-pages": "^6.2.0",
+    "typescript": "^7.1.2"
   }
 }
